@@ -1,0 +1,54 @@
+name: test
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --release --locked
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release --locked --bins --examples
+      - run: |
+          $hash = (Get-FileHash target/release/whywait.exe).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/whywait.exe.sha256", "$hash  whywait.exe`n")
+          gh release create $env:GITHUB_REF_NAME target/release/whywait.exe whywait.exe.sha256 --draft --title $env:GITHUB_REF_NAME --notes "First version. Download whywait.exe, put it in a folder on your PATH, and run whywait."
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Try the download
+        shell: bash
+        run: |
+          mkdir try && cd try
+          gh release download "$GITHUB_REF_NAME"
+          sha256sum -c whywait.exe.sha256
+          ./whywait.exe --version
+          ../target/release/examples/stuck.exe sleep &
+          ../target/release/examples/stuck.exe accept &
+          sleep 3
+          ./whywait.exe stuck | tee answer.txt
+          grep -q "Sleeping on purpose" answer.txt
+          grep -q "server waiting for connections" answer.txt
+          kill %1 %2
+        env:
+          GH_TOKEN: ${{ github.token }}
