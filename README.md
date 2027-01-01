@@ -15,9 +15,9 @@ python3.13 setup.py  (pid 17656, started 10 seconds ago)
 ```
 
 It works on 64-bit Windows 11 and on Linux. It should work on Windows 10 too, but that hasn't been
-tried. On Linux it has been tried on Arch under WSL. Mac isn't done yet. It doesn't matter what the
-stuck program is written in, and you don't need to be an administrator or root to look at your own
-programs.
+tried. On Linux it has been tried on Ubuntu 22.04 and 24.04, and on Arch under WSL. Mac isn't done
+yet. It doesn't matter what the stuck program is written in, and you don't need to be an administrator
+or root to look at your own programs.
 
 ## Installing
 
