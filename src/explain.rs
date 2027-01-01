@@ -3,6 +3,8 @@ use crate::facts::*;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
+const LINUX: bool = cfg!(target_os = "linux");
+
 pub type Procs = HashMap<u32, Proc>;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +29,10 @@ pub enum Cause {
     PipeClient,
     Service,
     Sleeping { often: bool },
+    Local,
+    Watching,
+    /// Starting one short program after another.
+    Repeating,
     Msys,
     Inside,
     NoAccess,
@@ -57,8 +63,8 @@ impl Cause {
             Keyboard { sure: true } | ConsolePaused | Window(_) | AdminPrompt => 6,
             Working { .. } => 5,
             Paused | Lock { .. } | File | Mutex(_) | Message(_) | Dns | Connecting(_) | Sending(_) | Reply { sure: true, .. } => 4,
-            Reply { sure: false, .. } | Keyboard { sure: false } => 3,
-            Output | Server(_) | PipeClient | Service | Sleeping { .. } => 2,
+            Reply { sure: false, .. } | Keyboard { sure: false } | Repeating => 3,
+            Output | Server(_) | PipeClient | Service | Sleeping { .. } | Local | Watching => 2,
             Input => 1,
             Msys | Inside | NoAccess => 0,
         }
@@ -87,6 +93,9 @@ impl Cause {
             PipeClient => "pipe-client",
             Service => "windows-service",
             Sleeping { .. } => "sleeping",
+            Local => "local-reply",
+            Watching => "watching-files",
+            Repeating => "repeating",
             Msys | Inside => "unknown",
             NoAccess => "no-access",
         }
@@ -162,6 +171,9 @@ fn follow<'a>(p: &'a Proc, first: &'a Thread) -> &'a Thread {
 fn direct(p: &Proc, w: &Wait) -> Option<Cause> {
     Some(match w {
         Wait::Keyboard => Cause::Keyboard { sure: true },
+        Wait::MaybeKeyboard => Cause::Keyboard { sure: false },
+        Wait::Socket => Cause::Local,
+        Wait::Watch => Cause::Watching,
         Wait::ConsolePaused => Cause::ConsolePaused,
         Wait::AdminPrompt => Cause::AdminPrompt,
         Wait::FileLock { path, holders } => Cause::Lock { path: path.clone(), holders: holders.clone() },
@@ -207,9 +219,10 @@ fn waiting(p: &Proc, main: &Thread) -> (Cause, u64) {
         // Once could be another program looking at it, such as a virus scanner.
         Wait::Sleep => Cause::Sleeping { often: main.ran >= 2 },
         Wait::PipeRead { .. } => Cause::Input,
-        Wait::PipeWrite => Cause::Output,
+        Wait::PipeWrite { .. } => Cause::Output,
         Wait::PipeClient => Cause::PipeClient,
-        Wait::Process(_) => Cause::Inside,
+        Wait::Children if main.ran >= 3 => Cause::Repeating,
+        Wait::Process(_) | Wait::Children => Cause::Inside,
         Wait::Msys => Cause::Msys,
         _ => {
             // The main thread only says "something will wake me", so ask the others.
@@ -251,13 +264,14 @@ fn solve(pid: u32, all: &Procs, seen: &mut Vec<u32>) -> Option<Answer> {
     // A program that waits for one particular process is waiting for whatever that one waits for.
     let main = p.threads.first().map(|t| &follow(p, t).wait);
     let next: Vec<u32> = match main {
-        Some(Wait::Process(c)) if all.contains_key(c) && !seen.contains(c) => vec![*c],
+        Some(Wait::Process(c) | Wait::PipeRead { from: Some(c), .. } | Wait::PipeWrite { to: Some(c) }) if all.contains_key(c) && !seen.contains(c) => vec![*c],
         _ => p.children.clone(),
     };
+    let follows = matches!(main, Some(Wait::Process(_) | Wait::Children | Wait::PipeRead { from: Some(_), .. } | Wait::PipeWrite { to: Some(_) }));
     let best = next.iter().filter_map(|&c| solve(c, all, seen)).max_by_key(|a| a.cause.weight());
     match best {
         // A child that waits for input is waiting for us, so it isn't the reason.
-        Some(b) if b.cause != Cause::NoAccess && b.cause.weight() >= mine.cause.weight() && (b.cause != Cause::Input || matches!(main, Some(Wait::Process(_)))) => {
+        Some(b) if b.cause != Cause::NoAccess && b.cause.weight() >= mine.cause.weight() && (b.cause != Cause::Input || follows) => {
             Some(Answer { path: mine.path.into_iter().chain(b.path).collect(), ..b })
         }
         _ => Some(mine),
@@ -331,9 +345,11 @@ impl Answer {
                 }
                 (format!("Not stuck. It's {}.", doing.join(" and ")), None)
             }
+            Paused if LINUX => ("Stopped. Somebody pressed Ctrl+Z, or it wanted the terminal while running in the background.".into(), Some(format!("Type fg in its terminal, or run kill -CONT {me}."))),
             Paused => ("Paused. Something suspended it, such as a debugger or Task Manager.".into(), some("Resume it from there.")),
             Keyboard { sure: true } => ("Waiting for you to type something.".into(), some("Go to its terminal and answer. The question may have scrolled away.")),
             Keyboard { sure: false } => ("Probably waiting for you to type something or press a key.".into(), some("Look at its terminal for a question.")),
+            ConsolePaused if LINUX => ("Its terminal is paused, so it can't print anything.".into(), some("Press Ctrl+Q there. Ctrl+S pauses it.")),
             ConsolePaused => ("Its terminal is paused, so it can't print anything.".into(), some("Click in that window and press Esc. Selecting text pauses it.")),
             Window(t) => (format!("Waiting for you to use its window, \"{t}\"."), some("The window may be behind another one.")),
             AdminPrompt => ("Waiting for you to answer the Windows admin prompt.".into(), some("Look for a flashing shield on the taskbar.")),
@@ -362,12 +378,16 @@ impl Answer {
                 let s = if ports.len() == 1 { "" } else { "s" };
                 (format!("It's a server waiting for connections on port{s} {}. That's normal.", list(ports.iter().map(u16::to_string).collect(), "and")), None)
             }
+            Local => ("Waiting for a reply from another program on this computer.".into(), None),
+            Repeating => ("It keeps starting short programs one after another, so it may be checking for something over and over.".into(), None),
+            Watching => ("Waiting for files to change. That's normal if it's meant to watch them.".into(), None),
             PipeClient => ("Waiting for another program to connect to it.".into(), None),
             Service => ("Waiting for a part of Windows to answer.".into(), None),
             Msys => ("Waiting, but whywait can't see what for in Git Bash's own programs.".into(), some("It may be waiting for you to type something.")),
             Sleeping { often: true } => ("Sleeping for short spells, so it's probably checking for something over and over.".into(), None),
             Sleeping { often: false } => ("Sleeping on purpose. It set a timer and will carry on by itself.".into(), None),
-            Inside => ("Waiting for something inside the program itself. Windows can't say what.".into(), some("If this never changes, it may be a bug in the program. --verbose shows where it is.")),
+            Inside => (format!("Waiting for something inside the program itself. {} can't say what.", if LINUX { "Linux" } else { "Windows" }), some("If this never changes, it may be a bug in the program. --verbose shows where it is.")),
+            NoAccess if LINUX => ("It belongs to another user, so whywait can't look at it.".into(), Some(format!("Run it again with sudo: sudo whywait {me}"))),
             NoAccess => ("Windows won't let whywait look at this one.".into(), some("Run whywait again from a terminal opened as administrator.")),
         }
     }
@@ -398,7 +418,7 @@ mod tests {
     fn finds_the_reason_in_a_grandchild() {
         let a = ask(1, vec![
             proc(1, vec![Wait::Process(2)], vec![2]),
-            proc(2, vec![Wait::PipeRead { stdin: false }], vec![3]),
+            proc(2, vec![Wait::PipeRead { stdin: false, from: None }], vec![3]),
             proc(3, vec![Wait::Keyboard], vec![]),
         ]);
         assert_eq!(a.path, [1, 2, 3]);
@@ -409,7 +429,7 @@ mod tests {
     fn a_helper_waiting_for_its_parent_is_not_the_reason() {
         let mut build = proc(1, vec![Wait::EventLoop], vec![2]);
         build.conns = vec![conn(ConnState::Open, "10.0.0.2:5000", "93.184.216.34:443")];
-        let a = ask(1, vec![build, proc(2, vec![Wait::PipeRead { stdin: true }], vec![])]);
+        let a = ask(1, vec![build, proc(2, vec![Wait::PipeRead { stdin: true, from: None }], vec![])]);
         assert_eq!(a.path, [1]);
         assert_eq!(a.cause.id(), "network-reply");
     }
@@ -464,6 +484,25 @@ mod tests {
         assert_eq!(ask(1, vec![p.clone()]).cause, Cause::Sleeping { often: false });
         p.threads[0].ran = 9;
         assert_eq!(ask(1, vec![p]).cause, Cause::Sleeping { often: true });
+    }
+
+    #[test]
+    fn follows_a_pipe_to_the_program_writing_to_it() {
+        let mut curl = proc(2, vec![Wait::EventLoop], vec![]);
+        curl.conns = vec![conn(ConnState::Connecting, "10.0.0.2:5000", "10.255.255.1:80")];
+        let a = ask(3, vec![curl, proc(3, vec![Wait::PipeRead { stdin: true, from: Some(2) }], vec![])]);
+        assert_eq!((a.path, a.cause.id()), (vec![3, 2], "connecting"));
+        let a = ask(3, vec![proc(3, vec![Wait::PipeRead { stdin: true, from: Some(2) }], vec![])]);
+        assert_eq!(a.cause, Cause::Input);
+    }
+
+    #[test]
+    fn a_loop_of_short_programs_is_not_one_sleep() {
+        let mut p = proc(1, vec![Wait::Children], vec![2]);
+        let sleep = proc(2, vec![Wait::Sleep], vec![]);
+        assert_eq!(ask(1, vec![p.clone(), sleep.clone()]).cause, Cause::Sleeping { often: false });
+        p.threads[0].ran = 9;
+        assert_eq!(ask(1, vec![p, sleep]).cause, Cause::Repeating);
     }
 
     #[test]

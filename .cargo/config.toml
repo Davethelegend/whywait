@@ -1,3 +1,7 @@
 # Build the C runtime into the exe, so it runs on a PC that doesn't have it installed.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# A Linux build that needs nothing from the system it runs on.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"

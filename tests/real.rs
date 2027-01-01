@@ -1,18 +1,43 @@
 //! Runs whywait on programs that are really stuck.
-#![cfg(windows)]
-use std::os::windows::process::CommandExt;
+#![cfg(any(windows, target_os = "linux"))]
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
-const NO_WINDOW: u32 = 0x0800_0000;
+/// WHYWAIT_EXE is for trying a copy that was built somewhere else.
+fn exe() -> PathBuf {
+    std::env::var_os("WHYWAIT_EXE").map_or(env!("CARGO_BIN_EXE_whywait").into(), PathBuf::from)
+}
+
+/// Without a window, or in a process group that can be ended in one go.
+#[cfg(windows)]
+fn alone(c: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    c.creation_flags(0x0800_0000);
+}
+
+#[cfg(target_os = "linux")]
+fn alone(c: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    c.process_group(0);
+}
 
 struct Stuck(Child);
 
 impl Stuck {
     fn new(args: &[&str]) -> Stuck {
-        let exe = PathBuf::from(env!("CARGO_BIN_EXE_whywait")).with_file_name("examples").join("stuck.exe");
-        let child = Command::new(exe).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).creation_flags(NO_WINDOW).spawn();
+        let exe = exe().with_file_name("examples").join("stuck").with_extension(std::env::consts::EXE_EXTENSION);
+        let mut command = Command::new(&exe);
+        if cfg!(target_os = "linux") && args == ["keyboard"] {
+            // It needs a terminal, and script makes one.
+            command = Command::new("script");
+            command.args(["-qec", &format!("'{}' keyboard", exe.display()), "/dev/null"]);
+        } else {
+            command.args(args);
+        }
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        alone(&mut command);
+        let child = command.spawn();
         std::thread::sleep(Duration::from_millis(600));
         Stuck(child.expect("build the example first: cargo build --example stuck"))
     }
@@ -29,13 +54,17 @@ impl Stuck {
 
 impl Drop for Stuck {
     fn drop(&mut self) {
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &self.0.id().to_string()]).output();
+        let id = self.0.id();
+        let _ = match cfg!(windows) {
+            true => Command::new("taskkill").args(["/T", "/F", "/PID", &id.to_string()]).output(),
+            false => Command::new("kill").args(["-9", "--", &format!("-{id}")]).output(),
+        };
         let _ = self.0.wait();
     }
 }
 
 fn whywait(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_whywait")).args(args).output().unwrap()
+    Command::new(exe()).args(args).output().unwrap()
 }
 
 fn text(o: &Output) -> String {
@@ -50,6 +79,7 @@ fn names_each_cause() {
         ("sleep", "sleeping"),
         ("spin", "working"),
         ("socket", "network-reply"),
+        #[cfg(windows)]
         ("socketsleep", "network-reply"),
         ("connect", "connecting"),
         ("accept", "server"),

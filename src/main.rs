@@ -1,13 +1,20 @@
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod explain;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod facts;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod label;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod output;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as system;
+#[cfg(windows)]
+use windows as system;
 
 const HELP: &str = "\
 Tells you what a stuck command is waiting for.
@@ -50,21 +57,21 @@ fn main() {
     std::process::exit(run(&names, json, verbose));
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn run(_: &[String], _: bool, _: bool) -> i32 {
-    eprintln!("whywait only works on Windows so far.");
+    eprintln!("whywait only works on Windows and Linux so far.");
     2
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn run(names: &[String], json: bool, verbose: bool) -> i32 {
     const MOST: usize = 6;
-    let table = windows::processes();
+    let table = system::processes();
     let (mut pids, mut missing) = (vec![], false);
     for n in names {
         let found = match n.parse::<u32>() {
             Ok(pid) => table.contains_key(&pid).then_some(pid).into_iter().collect(),
-            Err(_) => windows::named(&table, n),
+            Err(_) => system::named(&table, n),
         };
         if found.is_empty() {
             eprintln!("whywait: nothing called \"{n}\" is running.");
@@ -73,7 +80,7 @@ fn run(names: &[String], json: bool, verbose: bool) -> i32 {
         pids.extend(found);
     }
     if names.is_empty() {
-        pids = windows::commands(&table);
+        pids = system::commands(&table);
         if pids.is_empty() && !json {
             println!("Nothing is running in your other terminals. To look at something else, give its name or pid: whywait npm");
         }
@@ -82,7 +89,7 @@ fn run(names: &[String], json: bool, verbose: bool) -> i32 {
     pids.retain(|p| seen.insert(*p));
     let more = pids.len().saturating_sub(MOST);
     pids.truncate(MOST);
-    let all = windows::look(&pids);
+    let all = system::look(&pids);
     let answers: Vec<_> = pids.iter().filter_map(|&p| explain::explain(p, &all)).collect();
     let text = if json { output::json(&answers, &all) } else { output::text(&answers, &all, verbose) };
     use std::io::Write;

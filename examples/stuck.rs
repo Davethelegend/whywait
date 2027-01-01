@@ -14,9 +14,11 @@ fn main() {
             let _ = std::io::stdin().read(&mut b);
         }
         "keyboard" => {
-            let mut c = std::fs::OpenOptions::new().read(true).write(true).open("CONIN$").unwrap();
+            let keyboard = if cfg!(windows) { "CONIN$" } else { "/dev/tty" };
+            let mut c = std::fs::OpenOptions::new().read(true).write(true).open(keyboard).unwrap();
             let _ = c.read(&mut [0u8; 16]);
         }
+        #[cfg(windows)]
         "socketsleep" => {
             // The way ssh waits: a sleep that ends early when data arrives.
             extern "system" {

@@ -474,8 +474,8 @@ impl Target {
                     Some(Device::Console) if reading => Wait::Keyboard,
                     Some(Device::Console) => Wait::ConsolePaused,
                     Some(Device::Disk) => Wait::File { path: None },
-                    _ if reading => Wait::PipeRead { stdin: arg == self.stdin },
-                    _ => Wait::PipeWrite,
+                    _ if reading => Wait::PipeRead { stdin: arg == self.stdin, from: None },
+                    _ => Wait::PipeWrite { to: None },
                 }
             }
             "NtLockFile" => {

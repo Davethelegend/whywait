@@ -61,6 +61,7 @@ fn hide(a: &str) -> String {
 }
 
 /// Sites named in a command line, as in "https://host/x" or "git@host:x".
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn hosts(line: &str) -> Vec<String> {
     let args = split(line);
     let found = args.iter().filter_map(|a| {
@@ -95,6 +96,7 @@ pub fn label(name: &str, line: &str) -> String {
             "npm-cli.js" => "npm",
             "npx-cli.js" => "npx",
             "yarn.js" => "yarn",
+            "npm" | "npx" | "yarn" | "pnpm" if words[0] == "node" => base(first),
             "pnpm.cjs" | "pnpm.mjs" => "pnpm",
             _ => "",
         };
@@ -137,6 +139,13 @@ mod tests {
         assert_eq!(label("cmd.exe", r#"cmd.exe /d /s /c "C:\Program Files\nodejs\npm.cmd" run build"#), "npm run build");
         assert_eq!(label("cmd.exe", "cmd /c"), "cmd");
         assert_eq!(label("System", ""), "System");
+    }
+
+    #[test]
+    fn names_tools_started_by_their_linux_scripts() {
+        assert_eq!(label("node", "node /usr/bin/npm install"), "npm install");
+        assert_eq!(label("npm", "npm install left-pad"), "npm install left-pad");
+        assert_eq!(label("timeout", "timeout 5 npm"), "timeout 5 npm");
     }
 
     #[test]

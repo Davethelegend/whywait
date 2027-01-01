@@ -1,4 +1,6 @@
 //! What the platform code found out about a process. Nothing in here depends on the system.
+// Each system only finds some of these.
+#![allow(dead_code)]
 use std::net::SocketAddr;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,12 +26,17 @@ pub enum Wait {
     /// A spare worker thread with nothing to do.
     Idle,
     Keyboard,
+    /// Reading something that is probably the keyboard.
+    MaybeKeyboard,
     /// Printing to a console that has stopped taking output.
     ConsolePaused,
-    PipeRead { stdin: bool },
-    PipeWrite,
+    /// The process that writes to the pipe, if it is known.
+    PipeRead { stdin: bool, from: Option<u32> },
+    PipeWrite { to: Option<u32> },
     PipeClient,
     Process(u32),
+    /// Any program it started.
+    Children,
     Thread(u32),
     FileLock { path: Option<String>, holders: Vec<Who> },
     File { path: Option<String> },
@@ -39,6 +46,10 @@ pub enum Wait {
     /// Waiting for something with a time limit on it.
     Limited,
     Dns,
+    /// Another program on this computer, over a local socket.
+    Socket,
+    /// Files or folders to change.
+    Watch,
     Net(Net),
     Window,
     AdminPrompt,
